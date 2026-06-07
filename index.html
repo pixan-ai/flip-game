@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#0a0a0f">
+<title>FLIP — un toque, no mueras</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#0a0a0f;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    user-select:none; touch-action:none; }
+  #c { display:block; width:100vw; height:100vh; }
+  #hud { position:fixed; inset:0; pointer-events:none; display:flex;
+    align-items:center; justify-content:center; flex-direction:column; }
+  .card { pointer-events:auto; text-align:center; color:#e8e8f0;
+    transition:opacity .25s ease, transform .25s ease; }
+  .hidden { opacity:0; transform:scale(.95); pointer-events:none; }
+  h1 { font-size:clamp(48px,16vw,120px); font-weight:800; letter-spacing:.06em;
+    color:#fff; text-shadow:0 0 30px rgba(110,231,255,.5); }
+  .accent { color:#6ee7ff; }
+  .sub { margin-top:6px; font-size:clamp(13px,3.5vw,18px); opacity:.65; font-weight:500; }
+  .big { font-size:clamp(70px,22vw,160px); font-weight:800; line-height:1; }
+  .lbl { font-size:13px; letter-spacing:.25em; opacity:.5; text-transform:uppercase; }
+  .best { margin-top:18px; font-size:15px; opacity:.6; }
+  .hint { margin-top:34px; font-size:14px; opacity:.45; animation:pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{opacity:.25} 50%{opacity:.7} }
+  #scoreLive { position:fixed; top:24px; left:50%; transform:translateX(-50%);
+    font-size:clamp(34px,9vw,56px); font-weight:800; color:#fff; opacity:0;
+    transition:opacity .2s; text-shadow:0 0 20px rgba(110,231,255,.4); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="scoreLive">0</div>
+<div id="hud">
+  <div id="start" class="card">
+    <h1>FL<span class="accent">I</span>P</h1>
+    <div class="sub">toca para invertir la gravedad · esquiva los picos</div>
+    <div class="best" id="bestStart"></div>
+    <div class="hint">toca / clic / [espacio] para empezar</div>
+  </div>
+  <div id="over" class="card hidden">
+    <div class="lbl">puntaje</div>
+    <div class="big" id="finalScore">0</div>
+    <div class="best" id="bestOver"></div>
+    <div class="hint">toca para reintentar</div>
+  </div>
+</div>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const startCard = document.getElementById('start');
+const overCard  = document.getElementById('over');
+const scoreLive = document.getElementById('scoreLive');
+const finalScore= document.getElementById('finalScore');
+const bestStart = document.getElementById('bestStart');
+const bestOver  = document.getElementById('bestOver');
+
+let W, H, DPR, PAD;
+function resize(){
+  DPR = Math.min(window.devicePixelRatio||1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = W*DPR; cv.height = H*DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  PAD = Math.max(40, H*0.10);            // distancia de las paredes al borde
+}
+window.addEventListener('resize', resize); resize();
+
+const ACCENT = '#6ee7ff';
+let best = +(localStorage.getItem('flip_best')||0);
+
+// ---------- estado ----------
+const STATE = { MENU:0, PLAY:1, DEAD:2 };
+let state = STATE.MENU;
+let player, obstacles, particles, score, speed, spawnTimer, shake, t, flash, grav;
+
+function reset(){
+  const cx = W*0.30;
+  player = { x:cx, y:floorY(), vy:0, size:Math.max(14,H*0.022), trail:[] };
+  obstacles = []; particles = [];
+  score = 0; speed = Math.max(5.2, W*0.0075); spawnTimer = 0;
+  shake = 0; flash = 0; t = 0; grav = 1;       // 1 = hacia abajo
+}
+function floorY(){ return H - PAD; }
+function ceilY(){ return PAD; }
+
+// ---------- input ----------
+function tap(){
+  if(state===STATE.MENU){ startGame(); }
+  else if(state===STATE.PLAY){ grav *= -1; flash=0.4;
+    for(let i=0;i<6;i++) spawnParticle(player.x, player.y, ACCENT, 2); }
+  else if(state===STATE.DEAD){ if(t>20) startGame(); }   // pequeño anti-doble-tap
+}
+function startGame(){ reset(); state=STATE.PLAY;
+  startCard.classList.add('hidden'); overCard.classList.add('hidden');
+  scoreLive.style.opacity='1'; }
+window.addEventListener('pointerdown', tap);
+window.addEventListener('keydown', e=>{ if(e.code==='Space'||e.code==='ArrowUp'){ e.preventDefault(); tap(); }});
+
+// ---------- partículas ----------
+function spawnParticle(x,y,color,n){
+  for(let i=0;i<n;i++) particles.push({
+    x,y, vx:(Math.random()-.5)*6, vy:(Math.random()-.5)*6,
+    life:1, color, r:Math.random()*3+1 });
+}
+
+// ---------- obstáculos ----------
+function spawn(){
+  // un pico pegado a piso o techo; gap implícito en la superficie contraria
+  const onFloor = Math.random()<0.5;
+  const h = Math.max(46, H*(0.10+Math.random()*0.16));
+  const w = Math.max(26, W*0.035);
+  obstacles.push({ x:W+w, w, h, floor:onFloor, passed:false });
+  // ocasionalmente doble pico desfasado para subir tensión con el score
+  if(score>8 && Math.random()<0.35){
+    const h2 = Math.max(40, H*(0.08+Math.random()*0.12));
+    obstacles.push({ x:W+w+w*1.6, w, h:h2, floor:!onFloor, passed:false });
+  }
+}
+
+// ---------- update ----------
+function update(){
+  t++;
+  if(state!==STATE.PLAY) return;
+
+  speed += 0.0016;                       // aceleración constante
+  const g = 1.05 * grav;
+
+  // jugador
+  player.vy += g;
+  player.y  += player.vy;
+  const fl = floorY()-player.size, ce = ceilY()+player.size;
+  if(player.y>=fl){ player.y=fl; player.vy=0; }
+  if(player.y<=ce){ player.y=ce; player.vy=0; }
+
+  // trail
+  player.trail.push({x:player.x,y:player.y});
+  if(player.trail.length>14) player.trail.shift();
+
+  // spawn
+  spawnTimer -= speed;
+  if(spawnTimer<=0){
+    spawn();
+    const gap = Math.max(220, 520 - score*4);   // se cierran con el tiempo
+    spawnTimer = gap;
+  }
+
+  // obstáculos
+  for(const o of obstacles){
+    o.x -= speed;
+    if(!o.passed && o.x+o.w < player.x){ o.passed=true; score++; bumpScore(); }
+    if(hit(o)){ die(); return; }
+  }
+  obstacles = obstacles.filter(o=>o.x+o.w>-10);
+
+  // partículas
+  for(const p of particles){ p.x+=p.vx; p.y+=p.vy; p.vy+=0.15; p.life-=0.03; }
+  particles = particles.filter(p=>p.life>0);
+
+  if(shake>0) shake*=0.86;
+  if(flash>0) flash-=0.03;
+}
+
+function hit(o){
+  const px=player.x, py=player.y, s=player.size*0.82;
+  const ox=o.x, ow=o.w;
+  const oy = o.floor ? floorY()-o.h : ceilY();
+  const oh = o.h;
+  return px+s>ox && px-s<ox+ow && py+s>oy && py-s<oy+oh;
+}
+
+function bumpScore(){
+  scoreLive.textContent = score;
+  scoreLive.style.transform='translateX(-50%) scale(1.25)';
+  setTimeout(()=>scoreLive.style.transform='translateX(-50%) scale(1)',90);
+  for(let i=0;i<4;i++) spawnParticle(player.x,player.y,'#fff',1);
+}
+
+function die(){
+  state=STATE.DEAD; t=0; shake=22; flash=1;
+  for(let i=0;i<60;i++) spawnParticle(player.x,player.y, Math.random()<.5?ACCENT:'#ff5470', 1);
+  if(score>best){ best=score; localStorage.setItem('flip_best',best); }
+  finalScore.textContent = score;
+  bestOver.textContent = 'récord ' + best;
+  scoreLive.style.opacity='0';
+  setTimeout(()=>overCard.classList.remove('hidden'), 350);
+}
+
+// ---------- render ----------
+function draw(){
+  let sx=0, sy=0;
+  if(shake>0.5){ sx=(Math.random()-.5)*shake; sy=(Math.random()-.5)*shake; }
+  ctx.save(); ctx.translate(sx,sy);
+
+  // fondo + paredes
+  ctx.clearRect(-50,-50,W+100,H+100);
+  ctx.fillStyle='#0a0a0f'; ctx.fillRect(-50,-50,W+100,H+100);
+  ctx.fillStyle='rgba(255,255,255,0.06)';
+  ctx.fillRect(0, floorY(), W, H-floorY());
+  ctx.fillRect(0, 0, W, ceilY());
+  ctx.fillStyle='rgba(110,231,255,0.18)';
+  ctx.fillRect(0, floorY()-2, W, 2);
+  ctx.fillRect(0, ceilY(), W, 2);
+
+  // obstáculos
+  for(const o of obstacles){
+    const oy = o.floor ? floorY()-o.h : ceilY();
+    const grd = ctx.createLinearGradient(o.x,oy,o.x,oy+o.h);
+    grd.addColorStop(0,'#ff5470'); grd.addColorStop(1,'#b81d4b');
+    ctx.fillStyle=grd;
+    // dibuja como triángulo (pico) apuntando hacia el centro
+    ctx.beginPath();
+    if(o.floor){ ctx.moveTo(o.x,oy+o.h); ctx.lineTo(o.x+o.w/2,oy); ctx.lineTo(o.x+o.w,oy+o.h); }
+    else       { ctx.moveTo(o.x,oy);      ctx.lineTo(o.x+o.w/2,oy+o.h); ctx.lineTo(o.x+o.w,oy); }
+    ctx.closePath(); ctx.fill();
+  }
+
+  // trail
+  for(let i=0;i<player.trail.length;i++){
+    const tr=player.trail[i], a=i/player.trail.length;
+    ctx.fillStyle=`rgba(110,231,255,${a*0.4})`;
+    const r=player.size*a;
+    ctx.fillRect(tr.x-r, tr.y-r, r*2, r*2);
+  }
+
+  // jugador
+  ctx.shadowColor=ACCENT; ctx.shadowBlur=20;
+  ctx.fillStyle='#fff';
+  const s=player.size;
+  ctx.fillRect(player.x-s, player.y-s, s*2, s*2);
+  ctx.shadowBlur=0;
+
+  // partículas
+  for(const p of particles){
+    ctx.globalAlpha=Math.max(0,p.life);
+    ctx.fillStyle=p.color;
+    ctx.fillRect(p.x-p.r, p.y-p.r, p.r*2, p.r*2);
+  }
+  ctx.globalAlpha=1;
+
+  // flash
+  if(flash>0){ ctx.fillStyle=`rgba(255,255,255,${flash*0.5})`; ctx.fillRect(-50,-50,W+100,H+100); }
+
+  ctx.restore();
+}
+
+function loop(){ update(); draw(); requestAnimationFrame(loop); }
+
+// init UI
+bestStart.textContent = best>0 ? ('récord '+best) : '';
+reset(); loop();
+</script>
+</body>
+</html>
